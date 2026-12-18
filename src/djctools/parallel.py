@@ -145,7 +145,17 @@ def _infer_batch_size(x: Any) -> int:
     raise TypeError("Cannot infer batch size from input batch")
 
 
-def local_worker(model: nn.Module, batch: Tuple[Any, Any], device: torch.device) -> LocalStepInfo:
+def local_worker(
+    model: nn.Module,
+    batch: Tuple[Any, Any],
+    device: torch.device,
+    compute_grad: bool = True,
+) -> LocalStepInfo:
+    """Forward pass (and, if compute_grad, backward pass) of one replica on one device.
+
+    compute_grad=False is used for validation: grad mode is thread-local, so a torch.no_grad()
+    entered by the caller does not reach this worker thread; the worker sets it itself.
+    """
 
     # set device context explicitly to avoid multi-GPU race conditions
     if device.type == 'cuda':
@@ -157,11 +167,11 @@ def local_worker(model: nn.Module, batch: Tuple[Any, Any], device: torch.device)
 
     model.zero_grad(set_to_none=True)
 
-    with forward_context(sample_count=bs) as ctx:
+    with torch.set_grad_enabled(compute_grad), forward_context(sample_count=bs) as ctx:
         _ = model(batch)
         loss = ctx.total_loss()
 
-    if loss is not None:
+    if compute_grad and loss is not None:
         loss.backward()
 
     #print gradients for all parameters in this local worker
@@ -180,12 +190,13 @@ def threaded_local_steps(
     batches: Sequence[Tuple[Any, Any]],
     devices: Sequence[torch.device],
     max_workers: Optional[int] = None,
+    compute_grad: bool = True,
 ) -> List[LocalStepInfo]:
     assert len(replicas) == len(batches) == len(devices)
 
     with ThreadPoolExecutor(max_workers=max_workers or len(devices)) as pool:
         futures = [
-            pool.submit(local_worker, model, batch, dev)
+            pool.submit(local_worker, model, batch, dev, compute_grad)
             for model, batch, dev in zip(replicas, batches, devices)
         ]
         infos = [f.result() for f in futures]
@@ -306,7 +317,7 @@ def val_step_threaded(
     batches: Sequence[Tuple[Any, Any]],
     devices: Sequence[torch.device],
 ) -> List[LocalStepInfo]:
-    infos = threaded_local_steps(replicas, batches, devices)
+    infos = threaded_local_steps(replicas, batches, devices, compute_grad=False)
     batch_sizes = [info.batch_size for info in infos]
     scalers = scalers = create_splitbatch_scalers(batch_sizes)
     for info, scaler in zip(infos, scalers):
