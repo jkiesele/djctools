@@ -106,7 +106,7 @@ class TestTrainer(unittest.TestCase):
         self.assertEqual(self.trainer.train_batch_idx, 500)
 
 
-    @unittest.skipIf(not torch.cuda.is_available(), "CUDA not available, skipping multi GPU test")
+    @unittest.skipIf(torch.cuda.device_count() < 2, "fewer than 2 GPUs available, skipping multi GPU test")
     def test_multi_gpu_training(self):
         self._setUp(num_gpus=2, drop_last_batch=False)
         """Test training loop on a single GPU or CPU."""
@@ -121,7 +121,7 @@ class TestTrainer(unittest.TestCase):
         self.trainer.val_loop(self.val_loader)
         self.assertEqual(self.trainer.val_batch_idx, 300)
 
-    @unittest.skipIf(not torch.cuda.is_available(), "CUDA not available, skipping multi GPU test")
+    @unittest.skipIf(torch.cuda.device_count() < 2, "fewer than 2 GPUs available, skipping multi GPU test")
     def test_multi_gpu_validation(self):
         self._setUp(num_gpus=2, drop_last_batch=False)
         """Test validation loop execution and logging of validation losses."""
@@ -182,7 +182,7 @@ class TestTrainer(unittest.TestCase):
         self.trainer.train_loop(self.train_loader)
         self.assertEqual(self.trainer.train_batch_idx, 499)
 
-    @unittest.skipIf(not torch.cuda.is_available(), "CUDA not available, skipping multi GPU test")
+    @unittest.skipIf(torch.cuda.device_count() < 2, "fewer than 2 GPUs available, skipping multi GPU test")
     def test_multi_gpu_training_drop_batch(self):
         self._setUp(num_gpus=2, drop_last_batch=True)
         """Test training loop on mulitple GPU with dropping last batch during training."""
