@@ -103,6 +103,52 @@ def sync_from_master(replicas: Sequence[nn.Module]) -> None:
                     f"values: {b} vs {replica_buffers[name]}, shapes: {b.shape} vs {replica_buffers[name].shape}"
                 )
 
+_PLAIN_TYPES = (bool, int, float, complex, str, bytes, type(None))
+
+
+def _is_plain(value: Any) -> bool:
+    """True for plain Python values (numbers, strings, flags, None) and lists, tuples, sets and dicts of them.
+    Tensors, modules, functions and other objects are not plain."""
+    if isinstance(value, _PLAIN_TYPES):
+        return True
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return all(_is_plain(v) for v in value)
+    if isinstance(value, dict):
+        return all(_is_plain(k) and _is_plain(v) for k, v in value.items())
+    return False
+
+
+@torch.no_grad()
+def sync_replica_state(replicas: Sequence[nn.Module]) -> None:
+    """
+    Copy the master's (replicas[0]) state to all other replicas: parameters and buffers (as sync_from_master),
+    and the plain Python attributes of every submodule, e.g. a loss hyperparameter such as q_min changed after
+    the replicas were created. Replicas are deep copies made once (make_replicas), so without this such changes
+    only reach the master.
+
+    Copied: attributes whose value is plain (see _is_plain), matched by submodule name (named_modules()).
+    Not copied: private names (starting with "_", incl. PyTorch internals and hooks), "training" (train()/eval()
+    set it), names that are a parameter, buffer or submodule of the replica, tensors stored as plain attributes,
+    modules, functions and any other objects.
+    """
+    if len(replicas) <= 1:
+        return
+    master_modules = dict(replicas[0].named_modules())
+    for replica in replicas[1:]:
+        for name, rmod in replica.named_modules():
+            mmod = master_modules.get(name)
+            if mmod is None:
+                raise RuntimeError(f"sync_replica_state: submodule '{name}' of a replica has no counterpart in the master")
+            for key, value in vars(mmod).items():
+                if key.startswith("_") or key == "training":
+                    continue
+                if key in rmod._parameters or key in rmod._buffers or key in rmod._modules:
+                    continue
+                if _is_plain(value):
+                    rmod.__dict__[key] = copy.deepcopy(value)
+    sync_from_master(replicas)
+
+
 @torch.no_grad()
 def check_replicas_equal(replicas: Sequence[nn.Module]) -> None:
     master_params = dict(replicas[0].named_parameters())

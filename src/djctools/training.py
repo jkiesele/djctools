@@ -8,7 +8,7 @@ import os
 from torch.nn import DataParallel
 
 from typing import Any, Dict, Optional, Sequence, Tuple, Union
-from .parallel import make_replicas, check_replicas_equal, train_step_threaded, val_step_threaded
+from .parallel import make_replicas, check_replicas_equal, sync_replica_state, train_step_threaded, val_step_threaded
 
 
 
@@ -145,6 +145,16 @@ class Trainer:
         loaded_model = torch.load(filepath, map_location=self.device, weights_only=False)
         self.model_replicas = make_replicas(loaded_model, self.devices)
 
+    def sync_replicas(self):
+        """
+        Copies the master model's state (the first replica, on the first device) to the replicas on the other
+        devices: parameters, buffers, and plain Python attributes of every submodule, such as loss
+        hyperparameters. train_loop and val_loop call it at their start, i.e. once per epoch; call it yourself
+        after changing the model within an epoch. Changes must be made on the master (self.model or the model
+        passed to the Trainer). See parallel.sync_replica_state for what is copied.
+        """
+        sync_replica_state(self.model_replicas)
+
     @property
     def model(self):
         """
@@ -222,6 +232,7 @@ class Trainer:
         Args:
             train_loader (DataLoader): The data loader for training data.
         """
+        self.sync_replicas()  # changes made to the master since the last loop reach all replicas
         for r in self.model_replicas:
             r.train()  # Set all replicas to training mode
 
@@ -264,6 +275,7 @@ class Trainer:
         Args:
             val_loader (DataLoader): The data loader for validation data.
         """
+        self.sync_replicas()  # changes made to the master since the last loop reach all replicas
         for r in self.model_replicas:
             r.eval()  # Set all replicas to evaluation mode
         data_iterator = iter(val_loader)
